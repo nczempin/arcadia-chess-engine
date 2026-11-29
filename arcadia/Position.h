@@ -979,19 +979,48 @@ public:
         hasCastledWhite = false;
     }
 
+    bool hasLegalEnPassant() const {
+        if (enPassantSquare == 0 || invalidSquare(enPassantSquare)) {
+            return false;
+        }
+        const int friendlyPawn = onMove ? 1 : -1;
+        const int offsets[2] = { onMove ? -11 : 9, onMove ? -9 : 11 };
+        for (int k = 0; k < 2; ++k) {
+            const int from = enPassantSquare + offsets[k];
+            if (!invalidSquare(from) && board[from] == friendlyPawn) {
+                Position copy = const_cast<Position*>(this)->copyPosition();
+                copy.makeMove(Move(from, enPassantSquare, 1));
+                if (!copy.isGivingCheck()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     uint64_t getHash() const {
         uint64_t h = 14695981039346656037ULL;
         for (int i = 11; i < 89; ++i) {
             h ^= static_cast<uint64_t>(static_cast<uint8_t>(board[i] + 16));
             h *= 1099511628211ULL;
         }
+        const int epForHash = hasLegalEnPassant() ? enPassantSquare : 0;
         uint64_t flags = (onMove ? 1ULL : 0ULL)
             | (castleShortWhite ? 2ULL : 0ULL)
             | (castleLongWhite ? 4ULL : 0ULL)
             | (castleShortBlack ? 8ULL : 0ULL)
             | (castleLongBlack ? 16ULL : 0ULL)
-            | (static_cast<uint64_t>(enPassantSquare & 0xFF) << 5);
+            | (static_cast<uint64_t>(epForHash & 0xFF) << 5);
         h ^= flags;
+        h *= 1099511628211ULL;
+        return h;
+    }
+
+    uint64_t getTTHash() const {
+        uint64_t h = getHash();
+        uint64_t evalHistoryFlags = (hasCastledWhite ? 1ULL : 0ULL)
+            | (hasCastledBlack ? 2ULL : 0ULL);
+        h ^= evalHistoryFlags;
         h *= 1099511628211ULL;
         return h;
     }

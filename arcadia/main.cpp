@@ -236,6 +236,8 @@ void parse(string toParse) {
 			stopBrain();
 			p.clear();
 			p.setToStart();
+			s.clearSearchTables();
+			s.clearTT();
 			s.gameHistory.clear();
 			s.gameHistory.push_back(p.getHash());
 		}

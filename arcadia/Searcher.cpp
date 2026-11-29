@@ -40,6 +40,13 @@ Move Searcher::findBestmove(vector<Move> moves, Position position){
     kingCapture = false;
     pv.clear();
     pv.push_back(bestMove);
+    if (isRootThreefoldRepetition(position.getHash())) {
+        Info::seldepth = 1;
+        Info::nodes = 1;
+        Info::currmove = bestMove;
+        Info::currmovenumber = 1;
+        return bestMove;
+    }
     done = false;
     deque<Move> lineDown;
     list<Move> sortedMoves;
@@ -65,8 +72,9 @@ Move Searcher::findBestmove(vector<Move> moves, Position position){
             if (isRepetition(nextHash)) {
                 value = 0;
             } else {
+                bool childRep = false;
                 searchHistory.push_back(nextHash);
-                value = -alphabeta(1, newPos, -9999999, -bestValue, lineDown);
+                value = -alphabeta(1, newPos, -9999999, -bestValue, lineDown, childRep);
                 searchHistory.pop_back();
             }
             if (done || timeUp()){
@@ -111,7 +119,7 @@ Move Searcher::findBestmove(vector<Move> moves, Position position){
     return bestMove;
 }
 
-int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, deque<Move>& lineUp){
+int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, deque<Move>& lineUp, bool& usedRepetition){
     if (position.isGivingCheck()) {
         kingCapture = true;
         return 666663;
@@ -127,12 +135,12 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
 
     const int originalAlpha = alpha;
     const int remDepth = (idDepth - depth > 1) ? (idDepth - depth) : 1;
-    const uint64_t posHash = position.getHash();
-    ArcadiaTTEntry& tte = ttTable[posHash & TT_MASK];
+    const uint64_t ttHash = position.getTTHash();
+    ArcadiaTTEntry& tte = ttTable[ttHash & TT_MASK];
     int ttFrom = -1;
     int ttTo = -1;
     int ttPromoted = 0;
-    if (tte.key == posHash) {
+    if (tte.key == ttHash) {
         ttFrom = tte.bestFrom;
         ttTo = tte.bestTo;
         ttPromoted = tte.bestPromoted;
@@ -177,16 +185,19 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
     int actualMoves = 0;
     Move bestNodeMove(-1, -1, 0);
     int value = 0;
+    bool anyChildRep = false;
     deque<Move> lineDown;
     for(const Move& newMove : moves){
         Position nextPos = position.copyPosition();
         nextPos.makeMove(newMove);
         ++Info::nodes;
         lineDown.clear();
+        bool thisMoveRep = false;
         uint64_t nextHash = nextPos.getHash();
         if (isRepetition(nextHash)) {
             if (!nextPos.isGivingCheck()) {
                 value = 0;
+                thisMoveRep = true;
             } else {
                 kingCapture = false;
                 continue;
@@ -194,16 +205,19 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
         } else {
             searchHistory.push_back(nextHash);
             if (actualMoves == 0) {
-                value = -alphabeta(depth + 1, nextPos, -beta, -alpha, lineDown);
+                value = -alphabeta(depth + 1, nextPos, -beta, -alpha, lineDown, thisMoveRep);
             } else {
                 int reduction = 0;
-                if (actualMoves >= 3 && remDepth >= 3 && newMove.captured == 0 && newMove.promoted == 0 && !inCheck) {
+                const bool givesCheck = !nextPos.isGivingCheck() && nextPos.isReceivingCheck();
+                if (actualMoves >= 3 && remDepth >= 3 && newMove.captured == 0 && newMove.promoted == 0 && !inCheck && !givesCheck) {
                     reduction = (actualMoves >= 8 && remDepth >= 4) ? 2 : 1;
                 }
-                value = -alphabeta(depth + 1 + reduction, nextPos, -(alpha + 1), -alpha, lineDown);
+                value = -alphabeta(depth + 1 + reduction, nextPos, -(alpha + 1), -alpha, lineDown, thisMoveRep);
                 if (!kingCapture && !done && value > alpha && (reduction > 0 || value < beta)) {
                     lineDown.clear();
-                    value = -alphabeta(depth + 1, nextPos, -beta, -alpha, lineDown);
+                    bool researchRep = false;
+                    value = -alphabeta(depth + 1, nextPos, -beta, -alpha, lineDown, researchRep);
+                    thisMoveRep = researchRep;
                 }
             }
             searchHistory.pop_back();
@@ -215,6 +229,9 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
         if (done || ((Info::nodes & 127) == 0 && timeUp())){
             done = true;
             return alpha;
+        }
+        if (thisMoveRep) {
+            anyChildRep = true;
         }
         if (actualMoves == 0) {
             bestNodeMove = newMove;
@@ -228,13 +245,17 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
                 }
                 history[sideIdx][newMove.from][newMove.to] += remDepth * remDepth;
             }
-            tte.key = posHash;
-            tte.score = beta;
-            tte.depth = static_cast<int16_t>(remDepth);
-            tte.flag = 1;
-            tte.bestFrom = static_cast<int8_t>(newMove.from);
-            tte.bestTo = static_cast<int8_t>(newMove.to);
-            tte.bestPromoted = static_cast<int8_t>(newMove.promoted);
+            if (!thisMoveRep) {
+                tte.key = ttHash;
+                tte.score = beta;
+                tte.depth = static_cast<int16_t>(remDepth);
+                tte.flag = 1;
+                tte.bestFrom = static_cast<int8_t>(newMove.from);
+                tte.bestTo = static_cast<int8_t>(newMove.to);
+                tte.bestPromoted = static_cast<int8_t>(newMove.promoted);
+            } else {
+                usedRepetition = true;
+            }
             return beta;
         }
         if (value > alpha) {
@@ -243,6 +264,9 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
             lineUp = lineDown;
             lineUp.push_front(newMove);
             if (value > 800000){
+                if (anyChildRep) {
+                    usedRepetition = true;
+                }
                 return value;
             }
         }
@@ -254,13 +278,17 @@ int Searcher::alphabeta(int depth, Position& position, int alpha, int beta, dequ
             return 0; // Stalemate
         }
     }
-    tte.key = posHash;
-    tte.score = alpha;
-    tte.depth = static_cast<int16_t>(remDepth);
-    tte.flag = (alpha > originalAlpha) ? 0 : 2;
-    tte.bestFrom = static_cast<int8_t>(bestNodeMove.from);
-    tte.bestTo = static_cast<int8_t>(bestNodeMove.to);
-    tte.bestPromoted = static_cast<int8_t>(bestNodeMove.promoted);
+    if (!anyChildRep) {
+        tte.key = ttHash;
+        tte.score = alpha;
+        tte.depth = static_cast<int16_t>(remDepth);
+        tte.flag = (alpha > originalAlpha) ? 0 : 2;
+        tte.bestFrom = static_cast<int8_t>(bestNodeMove.from);
+        tte.bestTo = static_cast<int8_t>(bestNodeMove.to);
+        tte.bestPromoted = static_cast<int8_t>(bestNodeMove.promoted);
+    } else {
+        usedRepetition = true;
+    }
     return alpha;
 }
 
@@ -285,6 +313,7 @@ int Searcher::quiescence_alphabeta(int depth, Position& position, int alpha, int
     if (depth - idDepth >= 10) {
         return alpha;
     }
+    const bool inCheck = position.isReceivingCheck();
     vector<Move> moves;
     moves.reserve(16);
     MoveGenerator::generateAllCaptures(position, moves);
@@ -297,13 +326,16 @@ int Searcher::quiescence_alphabeta(int depth, Position& position, int alpha, int
     for(const Move& newMove: moves){
         int capture = newMove.captured;
         assert(capture > 0);
-        if (newMove.promoted == 0 && capture >= 1 && capture <= 5) {
+        Position nextPos = position.copyPosition();
+        nextPos.makeMove(newMove);
+        if (nextPos.isGivingCheck()) {
+            continue;
+        }
+        if (!inCheck && newMove.promoted == 0 && capture >= 1 && capture <= 5 && !nextPos.isReceivingCheck()) {
             if (v + Evaluator::pieceValues[capture - 1] + 200 < alpha) {
                 continue;
             }
         }
-        Position nextPos = position.copyPosition();
-        nextPos.makeMove(newMove);
         ++Info::nodes;
         int value = -quiescence_alphabeta(depth + 1, nextPos, -beta, -alpha);
         if (kingCapture) {

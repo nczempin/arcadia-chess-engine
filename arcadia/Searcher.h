@@ -53,6 +53,21 @@ public:
 		std::memset(history, 0, sizeof(history));
 	}
 
+	void clearTT() {
+		std::fill(ttTable.begin(), ttTable.end(), ArcadiaTTEntry());
+	}
+
+	bool isRootThreefoldRepetition(uint64_t h) const {
+		int count = 0;
+		for (uint64_t gh : gameHistory) {
+			if (gh == h) {
+				++count;
+				if (count >= 3) return true;
+			}
+		}
+		return false;
+	}
+
 	bool isRepetition(uint64_t h) const {
 		int count = 0;
 		for (uint64_t gh : gameHistory) {
@@ -70,7 +85,7 @@ public:
 		return false;
 	}
 	int quiescence_alphabeta(int depth, Position& position, int alpha, int beta);
-	int alphabeta(int depth, Position& position, int alpha, int beta, deque<Move>& lineUp);
+	int alphabeta(int depth, Position& position, int alpha, int beta, deque<Move>& lineUp, bool& usedRepetition);
 	Move findBestmove(vector<Move> moves, Position p);
 	Move analyze(Position p){
 		resetClock();
@@ -79,7 +94,7 @@ public:
 		if (moves.size() == 0){
 			bestMove = Move(-1,-1,0);
 			return bestMove;
-		} else if (moves.size() == 1){
+		} else if (isRootThreefoldRepetition(p.getHash()) || moves.size() == 1){
 			idDepth = 1;
 			Info::seldepth = 1;
 			Info::nodes = 1;
